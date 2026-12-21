@@ -96,7 +96,8 @@ Postgres.
 - Answer: `{"pages": 2, "chunks": 5, "replaced": 4}`.
 
 The table is in `migrations/001_manual_chunks.sql` (pgvector, cosine HNSW index). Its vector size must match
-`EMBEDDING_DIMENSIONS`. With `DATABASE_URL` empty, passages are kept in memory (local runs only).
+`EMBEDDING_DIMENSIONS`. Run it before the service starts: the service needs the `vector` type to exist when it connects.
+With `DATABASE_URL` empty, passages are kept in memory (local runs only).
 
 `GET /health` returns `{"status": "ok"}` for the load balancer.
 

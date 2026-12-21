@@ -164,12 +164,18 @@ def test_postgres_replace_is_one_transaction():
         return StoredChunk("clara", "p1", "k.pdf", 1, 0, "en", content, [0.1] * dims)
 
     async def run():
-        store = PostgresChunkStore(PG_URL)
-        pool = await store._get_pool()
-        async with pool.acquire() as conn:
+        import asyncpg
+
+        # Run the migration on a plain connection first: the store's pool needs the vector type to exist.
+        conn = await asyncpg.connect(PG_URL)
+        try:
             await conn.execute("DROP TABLE IF EXISTS manual_chunks")
             with open("migrations/001_manual_chunks.sql") as f:
                 await conn.execute(f.read())
+        finally:
+            await conn.close()
+        store = PostgresChunkStore(PG_URL)
+        pool = await store._get_pool()
         try:
             assert await store.replace_product("clara", "p1", [row("old 1"), row("old 2")]) == 0
             # A bad row (wrong vector size) fails the insert: the delete must be rolled back too.
