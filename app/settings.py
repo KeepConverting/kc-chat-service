@@ -14,6 +14,11 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_model: str = "gpt-5.4-mini"
 
+    # Session store: Redis URL (ElastiCache on AWS). Empty = in-memory, for local runs only.
+    redis_url: str = ""
+    session_ttl_seconds: int = 30 * 60
+    session_max_turns: int = 10
+
     # Comma-separated browser origins allowed to call the service.
     cors_origins: str = ""
 

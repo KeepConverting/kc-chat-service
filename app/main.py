@@ -20,6 +20,7 @@ from app.prompt import build_messages
 from app.providers import ModelAdapter, Usage, get_adapter
 from app.providers.fake import FakeAdapter
 from app.schemas import ChatRequest
+from app.sessions import SessionStore, create_session_store
 from app.settings import Settings, get_settings
 
 logger = logging.getLogger("chat")
@@ -32,6 +33,13 @@ if settings.cors_origin_list:
     app.add_middleware(
         CORSMiddleware, allow_origins=settings.cors_origin_list, allow_methods=["POST"], allow_headers=["*"]
     )
+
+
+_session_store = create_session_store(settings)
+
+
+def session_store_dependency() -> SessionStore:
+    return _session_store
 
 
 def adapter_dependency(settings: Settings = Depends(get_settings)) -> ModelAdapter:
@@ -49,20 +57,29 @@ async def health() -> dict:
 
 
 @app.post("/chat")
-async def chat(request: ChatRequest, adapter: ModelAdapter = Depends(adapter_dependency)) -> StreamingResponse:
+async def chat(
+    request: ChatRequest,
+    adapter: ModelAdapter = Depends(adapter_dependency),
+    sessions: SessionStore = Depends(session_store_dependency),
+) -> StreamingResponse:
     if isinstance(adapter, FakeAdapter):
         adapter.language = request.language
-    messages = build_messages(request)
+    session = await sessions.load(request.sessionId, request.brandDomain, request.productId)
+    messages = build_messages(request, history=session.messages)
 
     async def events() -> AsyncIterator[str]:
         usage = Usage(model=getattr(adapter, "model", adapter.name))
         started = time.perf_counter()
         first_token_ms = None
+        answer: list[str] = []
         try:
             async for piece in adapter.stream(messages, usage):
                 if first_token_ms is None:
                     first_token_ms = round((time.perf_counter() - started) * 1000)
+                answer.append(piece)
                 yield _sse({"delta": piece})
+            # Only a complete answer is saved, so a failed turn doesn't leave half an answer in the history.
+            await sessions.add_turn(session, request.message, "".join(answer))
             yield _sse({}, event="done")
         except Exception:
             logger.exception("model stream failed session=%s", request.sessionId)
@@ -70,8 +87,8 @@ async def chat(request: ChatRequest, adapter: ModelAdapter = Depends(adapter_dep
         finally:
             # POC step 9 writes this to Postgres; for now it goes to the logs.
             logger.info(
-                "turn brand=%s product=%s session=%s model=%s first_token_ms=%s total_ms=%s in=%s out=%s",
-                request.brandDomain, request.productId, request.sessionId, usage.model, first_token_ms,
+                "turn brand=%s product=%s session=%s history_turns=%s model=%s first_token_ms=%s total_ms=%s in=%s out=%s",
+                request.brandDomain, request.productId, request.sessionId, len(session.messages) // 2, usage.model, first_token_ms,
                 round((time.perf_counter() - started) * 1000), usage.input_tokens, usage.output_tokens,
             )
 

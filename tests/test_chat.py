@@ -4,7 +4,8 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from app.main import adapter_dependency, app
+from app.main import adapter_dependency, app, session_store_dependency
+from app.sessions import InMemorySessionStore
 from app.providers.fake import FakeAdapter
 from app.providers.openai_adapter import OpenAIAdapter
 
@@ -33,6 +34,8 @@ def parse_sse(text: str) -> list[tuple[str | None, dict]]:
 @pytest.fixture
 def client():
     app.dependency_overrides[adapter_dependency] = lambda: FakeAdapter(delay_seconds=0)
+    store = InMemorySessionStore(ttl_seconds=1800, max_turns=10)
+    app.dependency_overrides[session_store_dependency] = lambda: store
     yield TestClient(app)
     app.dependency_overrides.clear()
 
