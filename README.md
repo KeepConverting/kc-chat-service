@@ -24,7 +24,7 @@ In a second terminal:
 ```
 
 For a real answer, set `MODEL_PROVIDER=openai` and `OPENAI_API_KEY` in `.env` and restart. Run the tests with
-`pytest -q`.
+`pytest -q`. The Postgres test runs when `TEST_DATABASE_URL` points at a database with pgvector (CI does this).
 
 ## Sessions
 
@@ -69,6 +69,35 @@ data: {}
 If the model fails mid-answer, the stream ends with `event: error` and a polite message instead of `done`.
 A missing or invalid field returns `422` before anything streams.
 
+### `POST /manuals/ingest`
+
+Called by the n8n manual workflow. n8n downloads the PDF from S3, extracts the text, describes the images and sends
+the prepared pages here. Only this service talks to the database (agreed with Ramy, 21 Dec): n8n never connects to
+Postgres.
+
+```json
+{
+  "brandDomain": "clara",
+  "productId": "8123456789",
+  "language": "en",
+  "pdfKey": "manuals/clara/8123456789.pdf",
+  "pages": [
+    { "page": 1, "content": "Page text...\n\n[Image: exploded view of the blade assembly]" }
+  ]
+}
+```
+
+- Needs the `X-Api-Key` header, one of `INGEST_API_KEYS`. With no keys configured, every call gets `503`.
+- The service splits each page into passages of up to about 2,000 characters (about 500 tokens) that never cross a
+  page, so answers can cite pages. Neighbouring passages share about 200 characters.
+- It embeds the passages (`EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`), then **replaces all passages for that brand and
+  product in one transaction**. If embedding or saving fails, the previous manual stays as it was.
+- Blank pages are skipped. Repeated page numbers, an empty `pages` list or all-blank pages return `422`.
+- Answer: `{"pages": 2, "chunks": 5, "replaced": 4}`.
+
+The table is in `migrations/001_manual_chunks.sql` (pgvector, cosine HNSW index). Its vector size must match
+`EMBEDDING_DIMENSIONS`. With `DATABASE_URL` empty, passages are kept in memory (local runs only).
+
 `GET /health` returns `{"status": "ok"}` for the load balancer.
 
 ## Layout
@@ -78,6 +107,7 @@ app/
   main.py               # the /chat and /health endpoints, streaming, per-turn log line
   schemas.py            # the request contract
   prompt.py             # builds the model messages (full template in step 8)
+  manuals/              # POST /manuals/ingest: schemas, splitting, embeddings, Postgres store
   sessions.py           # session store: Redis, or in-memory when REDIS_URL is empty
   settings.py           # environment variables
   providers/            # model adapters behind one interface
@@ -87,6 +117,7 @@ app/
 functions/
   get_context/          # step 6: manual chunk search (stub)
   get_product_data/     # step 7: kc-newadventure product data (stub)
+migrations/             # SQL for the Postgres tables
 scripts/try_chat.sh     # send a test question, print the stream
 Dockerfile              # image for ECS Fargate
 ```
@@ -101,6 +132,9 @@ services. Ramy's setup session covers the details. Points to settle there:
 
 - An ECR repository, an ECS service and task definition, and a target group and listener rule on the shared load
   balancer, health check on `/health`.
+- RDS PostgreSQL with pgvector, private, reachable only from the ECS tasks; run `migrations/001_manual_chunks.sql`;
+  pass it as `DATABASE_URL`.
+- An ingest API key for n8n in Secrets Manager (`INGEST_API_KEYS`), and how n8n reaches `/manuals/ingest`.
 - ElastiCache (Redis) for sessions, reachable from the ECS tasks, passed as `REDIS_URL`.
 - The OpenAI key in Secrets Manager, passed to the task as `OPENAI_API_KEY`.
 - The load balancer's idle timeout (60 seconds today). A streamed answer keeps sending data so it stays open, but a
@@ -116,7 +150,7 @@ services. Ramy's setup session covers the details. Points to settle there:
 | 2 | OpenAI adapter with streaming, behind a generic interface | A real answer streams end to end | Done, needs a key to try |
 | 3 | Session store in ElastiCache (Redis), by `sessionId`, 30-minute expiry | A follow-up sees earlier turns | Done; in-memory locally, Redis needs `REDIS_URL` |
 | 4 | RDS PostgreSQL + pgvector via Terraform: chunks and cost log tables | Tables exist in dev | |
-| 5 | Init script: manual PDFs from S3 → chunks → multilingual embeddings | Test questions find the right pages | |
+| 5 | Manual ingest: n8n prepares the pages, `POST /manuals/ingest` splits, embeds and saves them | Test questions find the right pages | Endpoint built; needs RDS and the n8n workflow |
 | 6 | `get_context`: vector + keyword search, filtered by brand and product | Right chunks with pages | |
 | 7 | `get_product_data`: new kc-newadventure endpoint, cached | Product facts and reviews in answers | |
 | 8 | Prompt template, rule-based input validation, content rules | Attack and off-topic questions refused | |
