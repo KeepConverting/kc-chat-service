@@ -19,6 +19,19 @@ class Settings(BaseSettings):
     session_ttl_seconds: int = 30 * 60
     session_max_turns: int = 10
 
+    # Manuals: Postgres + pgvector (private RDS on AWS). Empty = in-memory, for local runs only.
+    database_url: str = ""
+    # "fake" (deterministic vectors, no key) or "openai". Questions and passages must use the same model.
+    embedding_provider: str = "fake"
+    embedding_model: str = "text-embedding-3-small"
+    embedding_dimensions: int = 1536
+    # Comma-separated keys allowed to call POST /manuals/ingest (sent as X-Api-Key).
+    ingest_api_keys: str = ""
+
+    @property
+    def ingest_api_key_list(self) -> list[str]:
+        return [k.strip() for k in self.ingest_api_keys.split(",") if k.strip()]
+
     # Comma-separated browser origins allowed to call the service.
     cors_origins: str = ""
 

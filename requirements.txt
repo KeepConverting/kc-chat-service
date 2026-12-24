@@ -3,3 +3,5 @@ uvicorn[standard]==0.*
 openai==2.*
 pydantic-settings==2.*
 redis==5.*
+asyncpg==0.*
+pgvector==0.*
