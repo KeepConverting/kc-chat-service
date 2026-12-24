@@ -80,7 +80,7 @@ Postgres.
   "brandDomain": "clara",
   "productId": "8123456789",
   "language": "en",
-  "pdfKey": "manuals/clara/8123456789.pdf",
+  "originalContentKey": "manuals/clara/8123456789.pdf",
   "pages": [
     { "page": 1, "content": "Page text...\n\n[Image: exploded view of the blade assembly]" }
   ]
@@ -108,7 +108,12 @@ app/
   main.py               # the /chat and /health endpoints, streaming, per-turn log line
   schemas.py            # the request contract
   prompt.py             # builds the model messages (full template in step 8)
-  manuals/              # POST /manuals/ingest: schemas, splitting, embeddings, Postgres store
+  documents/            # POST /manuals/ingest: generic document ingest (manuals today, other documents later)
+    ingest.py           #   the endpoint
+    schemas.py          #   its request contract
+    chunking.py         #   splits pages into passages
+    embeddings/         #   Embedder interface; fake.py, openai_embedder.py
+    stores/             #   ChunkStore interface; in_memory.py, postgres.py
   sessions.py           # session store: Redis, or in-memory when REDIS_URL is empty
   settings.py           # environment variables
   providers/            # model adapters behind one interface

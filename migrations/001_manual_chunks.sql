@@ -5,8 +5,8 @@ CREATE EXTENSION IF NOT EXISTS vector;
 CREATE TABLE IF NOT EXISTS manual_chunks (
     id            BIGSERIAL PRIMARY KEY,
     brand_domain  TEXT        NOT NULL,
-    product_id    TEXT        NOT NULL,   -- external e-commerce product id
-    source        TEXT        NOT NULL,   -- the manual's S3 key
+    product_external_id TEXT  NOT NULL,   -- external e-commerce product id (Shopify or Salla)
+    source        TEXT        NOT NULL,   -- the original document's S3 key
     page          INTEGER     NOT NULL,
     chunk_index   INTEGER     NOT NULL,   -- order of the passage within the page
     language      TEXT        NOT NULL,
@@ -16,6 +16,6 @@ CREATE TABLE IF NOT EXISTS manual_chunks (
 );
 
 -- Every search and every re-ingest is for one brand and product.
-CREATE INDEX IF NOT EXISTS manual_chunks_brand_product ON manual_chunks (brand_domain, product_id);
+CREATE INDEX IF NOT EXISTS manual_chunks_brand_product ON manual_chunks (brand_domain, product_external_id);
 -- Nearest-neighbour search by cosine distance (get_context, POC step 6).
 CREATE INDEX IF NOT EXISTS manual_chunks_embedding ON manual_chunks USING hnsw (embedding vector_cosine_ops);

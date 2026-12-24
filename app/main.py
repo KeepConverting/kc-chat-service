@@ -4,7 +4,7 @@ POST /chat   streams the answer as Server-Sent Events:
                data: {"delta": "text piece"}      (many)
                event: done  data: {}              (once, at the end)
                event: error data: {"message": ...} (instead of done, if the model fails)
-POST /manuals/ingest  n8n sends a manual's prepared pages (app/manuals/ingest.py).
+POST /manuals/ingest  n8n sends a manual's prepared pages (app/documents/ingest.py).
 GET  /health for the load balancer's health check.
 """
 
@@ -17,7 +17,7 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
-from app.manuals.ingest import router as manuals_router
+from app.documents.ingest import router as documents_router
 from app.prompt import build_messages
 from app.providers import ModelAdapter, Usage, get_adapter
 from app.providers.fake import FakeAdapter
@@ -29,7 +29,7 @@ logger = logging.getLogger("chat")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
 app = FastAPI(title="KC chat service")
-app.include_router(manuals_router)
+app.include_router(documents_router)
 
 settings = get_settings()
 if settings.cors_origin_list:

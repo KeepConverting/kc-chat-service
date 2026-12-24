@@ -6,10 +6,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.manuals.chunking import MAX_CHARS, split_page
-from app.manuals.embeddings import FakeEmbedder, OpenAIEmbedder
-from app.manuals.ingest import chunk_store_dependency, embedder_dependency
-from app.manuals.store import InMemoryChunkStore, PostgresChunkStore, StoredChunk
+from app.documents.chunking import MAX_CHARS, split_page
+from app.documents.embeddings import FakeEmbedder, OpenAIEmbedder
+from app.documents.ingest import chunk_store_dependency, embedder_dependency
+from app.documents.stores import InMemoryChunkStore, PostgresChunkStore, StoredChunk
 from app.settings import Settings, get_settings
 
 KEY = "test-ingest-key"
@@ -17,7 +17,7 @@ BODY = {
     "brandDomain": "clara",
     "productId": "8123456789",
     "language": "en",
-    "pdfKey": "manuals/clara/8123456789.pdf",
+    "originalContentKey": "manuals/clara/8123456789.pdf",
     "pages": [
         {"page": 1, "content": "Welcome. This blender has three speeds."},
         {"page": 2, "content": "Cleaning: the jar is dishwasher safe.\n\n[Image: exploded view of the blade assembly]"},
@@ -49,7 +49,7 @@ def test_ingest_saves_passages_with_page_and_source(ingest):
     assert response.json() == {"pages": 2, "chunks": 2, "replaced": 0}
     assert [(r.page, r.chunk_index) for r in store.rows] == [(1, 0), (2, 0)]
     row = store.rows[1]
-    assert row.source == BODY["pdfKey"] and row.language == "en" and row.brand_domain == "clara"
+    assert row.source == BODY["originalContentKey"] and row.language == "en" and row.brand_domain == "clara"
     assert "[Image: exploded view" in row.content
     assert len(row.embedding) == 8
 
@@ -60,9 +60,9 @@ def test_reingest_replaces_only_that_product(ingest):
     post(client, {**BODY, "productId": "other"})
     response = post(client, {**BODY, "pages": [{"page": 1, "content": "New manual."}]})
     assert response.json() == {"pages": 1, "chunks": 1, "replaced": 2}
-    mine = [r.content for r in store.rows if r.product_id == "8123456789"]
+    mine = [r.content for r in store.rows if r.product_external_id == "8123456789"]
     assert mine == ["New manual."]
-    assert len([r for r in store.rows if r.product_id == "other"]) == 2
+    assert len([r for r in store.rows if r.product_external_id == "other"]) == 2
 
 
 def test_failed_embedding_keeps_previous_manual(ingest):
@@ -100,7 +100,7 @@ def test_ingest_refused_when_no_keys_configured(ingest):
     {"pages": [{"page": 1, "content": "a"}, {"page": 1, "content": "b"}]},
     {"pages": [{"page": 0, "content": "a"}]},
     {"language": "fr"},
-    {"pdfKey": ""},
+    {"originalContentKey": ""},
 ])
 def test_invalid_body_is_rejected(ingest, change):
     client, store = ingest

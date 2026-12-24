@@ -15,8 +15,9 @@ class IngestRequest(BaseModel):
     brandDomain: str = Field(min_length=1, max_length=255)
     productId: str = Field(min_length=1, max_length=64)
     language: Literal["en", "ar"]
-    # The manual's S3 key, kept with every passage as its source.
-    pdfKey: str = Field(min_length=1, max_length=1024)
+    # Where the original document is stored (its S3 key), kept with every passage as its source.
+    # Not tied to one format: the original may be a PDF or something else.
+    originalContentKey: str = Field(min_length=1, max_length=1024)
     pages: list[IngestPage] = Field(min_length=1, max_length=2000)
 
 
