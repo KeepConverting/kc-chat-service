@@ -25,12 +25,15 @@ class Settings(BaseSettings):
     embedding_provider: str = "fake"
     embedding_model: str = "text-embedding-3-small"
     embedding_dimensions: int = 1536
-    # Comma-separated keys allowed to call POST /manuals/ingest (sent as X-Api-Key).
+    # Comma-separated keys allowed to call the /documents endpoints (sent as X-Api-Key).
     ingest_api_keys: str = ""
 
     @property
     def ingest_api_key_list(self) -> list[str]:
         return [k.strip() for k in self.ingest_api_keys.split(",") if k.strip()]
+
+    # DEBUG shows the debug log lines; INFO (default) hides them.
+    log_level: str = "INFO"
 
     # Comma-separated browser origins allowed to call the service.
     cors_origins: str = ""

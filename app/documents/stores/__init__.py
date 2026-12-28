@@ -1,16 +1,17 @@
-"""Where passages are saved. Every store implements ChunkStore, so adding one is a small new file."""
+"""Where documents and their passages are saved. Every store implements DocumentStore."""
 
 from app.settings import Settings
 
-from .base import ChunkStore, StoredChunk
-from .in_memory import InMemoryChunkStore
-from .postgres import PostgresChunkStore
+from .base import DocumentRef, DocumentStore, NewChunk, PageResult, StoredDocument
+from .in_memory import InMemoryDocumentStore
+from .postgres import PostgresDocumentStore
 
 
-def create_chunk_store(settings: Settings) -> ChunkStore:
+def create_document_store(settings: Settings) -> DocumentStore:
     if settings.database_url:
-        return PostgresChunkStore(settings.database_url)
-    return InMemoryChunkStore()
+        return PostgresDocumentStore(settings.database_url)
+    return InMemoryDocumentStore()
 
 
-__all__ = ["ChunkStore", "InMemoryChunkStore", "PostgresChunkStore", "StoredChunk", "create_chunk_store"]
+__all__ = ["DocumentRef", "DocumentStore", "InMemoryDocumentStore", "NewChunk", "PageResult",
+           "PostgresDocumentStore", "StoredDocument", "create_document_store"]
