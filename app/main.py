@@ -4,6 +4,9 @@ POST /chat   streams the answer as Server-Sent Events:
                data: {"delta": "text piece"}      (many)
                event: done  data: {}              (once, at the end)
                event: error data: {"message": ...} (instead of done, if the model fails)
+PUT    /documents/pages  n8n sends one prepared page of a document (app/documents/api.py).
+GET    /documents        a product's stored documents and their pages, for n8n.
+DELETE /documents        removes one document and its passages; n8n decides when.
 GET  /health for the load balancer's health check.
 """
 
@@ -12,10 +15,14 @@ import logging
 import time
 from collections.abc import AsyncIterator
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
+from app.documents.api import router as documents_router
+from app.logs import Event, RequestIdMiddleware, log_event, setup_logging
 from app.prompt import build_messages
 from app.providers import ModelAdapter, Usage, get_adapter
 from app.providers.fake import FakeAdapter
@@ -24,9 +31,27 @@ from app.sessions import SessionStore, create_session_store
 from app.settings import Settings, get_settings
 
 logger = logging.getLogger("chat")
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+setup_logging(get_settings().log_level)
 
 app = FastAPI(title="KC chat service")
+app.include_router(documents_router)
+app.add_middleware(RequestIdMiddleware)
+
+
+def _brand_and_product(request: Request, body) -> dict:
+    """brandDomain and productId from the JSON body or the query, when the caller sent them."""
+    source = body if isinstance(body, dict) else request.query_params
+    return {"brandDomain": source.get("brandDomain"), "productId": source.get("productId")}
+
+
+@app.exception_handler(RequestValidationError)
+async def log_invalid_request(request: Request, exc: RequestValidationError):
+    # Field names and reasons only: the values themselves (for example a shopper's message) stay out of the logs.
+    problems = [{"field": ".".join(str(p) for p in e.get("loc", [])), "reason": e.get("msg")} for e in exc.errors()]
+    log_event(logger, logging.WARNING, Event.REQUEST_INVALID, "Request rejected: invalid fields",
+              method=request.method, path=request.url.path, problems=problems,
+              **_brand_and_product(request, exc.body))
+    return await request_validation_exception_handler(request, exc)
 
 settings = get_settings()
 if settings.cors_origin_list:
@@ -72,6 +97,7 @@ async def chat(
         started = time.perf_counter()
         first_token_ms = None
         answer: list[str] = []
+        failed = False
         try:
             async for piece in adapter.stream(messages, usage):
                 if first_token_ms is None:
@@ -82,15 +108,21 @@ async def chat(
             await sessions.add_turn(session, request.message, "".join(answer))
             yield _sse({}, event="done")
         except Exception:
-            logger.exception("model stream failed session=%s", request.sessionId)
+            failed = True
+            log_event(logger, logging.ERROR, Event.CHAT_TURN_FAILED, "Model stream failed", exc_info=True,
+                      brandDomain=request.brandDomain, productId=request.productId, sessionId=request.sessionId,
+                      model=usage.model)
             yield _sse({"message": "Sorry, something went wrong. Please try again."}, event="error")
         finally:
             # POC step 9 writes this to Postgres; for now it goes to the logs.
-            logger.info(
-                "turn brand=%s product=%s session=%s history_turns=%s model=%s first_token_ms=%s total_ms=%s in=%s out=%s",
-                request.brandDomain, request.productId, request.sessionId, len(session.messages) // 2, usage.model, first_token_ms,
-                round((time.perf_counter() - started) * 1000), usage.input_tokens, usage.output_tokens,
-            )
+            if not failed:
+                log_event(
+                    logger, logging.INFO, Event.CHAT_TURN_DONE, "Chat turn answered",
+                    brandDomain=request.brandDomain, productId=request.productId, sessionId=request.sessionId,
+                    language=request.language, historyTurns=len(session.messages) // 2, model=usage.model,
+                    firstTokenMs=first_token_ms, totalMs=round((time.perf_counter() - started) * 1000),
+                    inputTokens=usage.input_tokens, outputTokens=usage.output_tokens,
+                )
 
     # X-Accel-Buffering and no-cache stop proxies from holding the stream back.
     return StreamingResponse(
