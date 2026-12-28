@@ -20,6 +20,13 @@ class StoredChunk:
 
 
 class ChunkStore(Protocol):
-    async def replace_product(self, brand_domain: str, product_external_id: str, chunks: list[StoredChunk]) -> int:
-        """Replace all passages for this brand and product. Returns how many old passages were removed."""
+    async def replace_page(
+        self, brand_domain: str, product_external_id: str, source: str, page: int, page_count: int,
+        chunks: list[StoredChunk],
+    ) -> int:
+        """Replace one page's passages for this brand and product, in one transaction.
+
+        Also removes the product's passages from any other source (an older document) and from pages above
+        page_count. Returns how many passages were removed.
+        """
         ...

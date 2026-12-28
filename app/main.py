@@ -4,7 +4,7 @@ POST /chat   streams the answer as Server-Sent Events:
                data: {"delta": "text piece"}      (many)
                event: done  data: {}              (once, at the end)
                event: error data: {"message": ...} (instead of done, if the model fails)
-POST /manuals/ingest  n8n sends a manual's prepared pages (app/documents/ingest.py).
+POST /manuals/ingest  n8n sends a document's prepared pages, one per request (app/documents/ingest.py).
 GET  /health for the load balancer's health check.
 """
 

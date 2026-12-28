@@ -1,4 +1,4 @@
-"""POST /manuals/ingest: n8n sends a manual's prepared pages; the service splits, embeds and saves them."""
+"""POST /manuals/ingest: n8n sends one prepared page per request; the service splits, embeds and saves it."""
 
 import hmac
 import logging
@@ -44,38 +44,31 @@ async def ingest(
     embedder: Embedder = Depends(embedder_dependency),
     store: ChunkStore = Depends(chunk_store_dependency),
 ) -> IngestResponse:
-    brand, product, source = request.brandDomain, request.productId, request.originalContentKey
-    logger.debug("ingest received brand=%s product=%s source=%s pages=%s", brand, product, source, len(request.pages))
+    brand, product, source, page = request.brandDomain, request.productId, request.originalContentKey, request.page
+    logger.debug("ingest received brand=%s product=%s source=%s page=%s/%s chars=%s",
+                 brand, product, source, page, request.pageCount, len(request.content))
 
-    pages_with_content = [p for p in request.pages if p.content.strip()]
-    if not pages_with_content:
-        logger.error("ingest rejected: every page is empty brand=%s product=%s source=%s", brand, product, source)
-        raise HTTPException(status_code=422, detail="Every page is empty")
-    if len({p.page for p in request.pages}) != len(request.pages):
-        logger.error("ingest rejected: duplicate page number brand=%s product=%s source=%s", brand, product, source)
-        raise HTTPException(status_code=422, detail="A page number appears more than once")
+    chunks = split_page(page, request.content) if request.content.strip() else []
+    logger.debug("ingest split brand=%s product=%s page=%s chunks=%s", brand, product, page, len(chunks))
 
-    chunks = [c for p in sorted(pages_with_content, key=lambda p: p.page) for c in split_page(p.page, p.content)]
-    logger.debug("ingest split brand=%s product=%s pages=%s chunks=%s", brand, product, len(pages_with_content), len(chunks))
-
-    # Embed before touching the database: if the embedding call fails, the previous document stays untouched.
+    # Embed before touching the database: if the embedding call fails, the page stays as it was.
     try:
-        vectors = await embedder.embed([c.content for c in chunks])
+        vectors = await embedder.embed([c.content for c in chunks]) if chunks else []
     except Exception:
-        logger.exception("ingest failed: embedding brand=%s product=%s source=%s chunks=%s", brand, product, source, len(chunks))
+        logger.exception("ingest failed: embedding brand=%s product=%s source=%s page=%s chunks=%s",
+                         brand, product, source, page, len(chunks))
         raise
     rows = [
         StoredChunk(brand, product, source, c.page, c.chunk_index, request.language, c.content, v)
         for c, v in zip(chunks, vectors, strict=True)
     ]
     try:
-        replaced = await store.replace_product(brand, product, rows)
+        replaced = await store.replace_page(brand, product, source, page, request.pageCount, rows)
     except Exception:
-        logger.exception("ingest failed: saving brand=%s product=%s source=%s chunks=%s", brand, product, source, len(rows))
+        logger.exception("ingest failed: saving brand=%s product=%s source=%s page=%s chunks=%s",
+                         brand, product, source, page, len(rows))
         raise
 
-    logger.info(
-        "ingest done brand=%s product=%s source=%s pages=%s chunks=%s replaced=%s",
-        brand, product, source, len(pages_with_content), len(rows), replaced,
-    )
-    return IngestResponse(pages=len(pages_with_content), chunks=len(rows), replaced=replaced)
+    logger.info("ingest done brand=%s product=%s source=%s page=%s/%s chunks=%s replaced=%s",
+                brand, product, source, page, request.pageCount, len(rows), replaced)
+    return IngestResponse(page=page, chunks=len(rows), replaced=replaced)

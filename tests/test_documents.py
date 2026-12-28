@@ -13,17 +13,11 @@ from app.documents.stores import InMemoryChunkStore, PostgresChunkStore, StoredC
 from app.settings import Settings, get_settings
 
 KEY = "test-ingest-key"
-BODY = {
-    "brandDomain": "clara",
-    "productId": "8123456789",
-    "language": "en",
-    "originalContentKey": "manuals/clara/8123456789.pdf",
-    "pages": [
-        {"page": 1, "content": "Welcome. This blender has three speeds."},
-        {"page": 2, "content": "Cleaning: the jar is dishwasher safe.\n\n[Image: exploded view of the blade assembly]"},
-        {"page": 3, "content": "   "},
-    ],
-}
+SOURCE = "manuals/clara/8123456789.pdf"
+BASE = {"brandDomain": "clara", "productId": "8123456789", "language": "en", "originalContentKey": SOURCE,
+        "pageCount": 3}
+PAGE_1 = {**BASE, "page": 1, "content": "Welcome. This blender has three speeds."}
+PAGE_2 = {**BASE, "page": 2, "content": "Cleaning: the jar is dishwasher safe.\n\n[Image: exploded view of the blade]"}
 
 
 @pytest.fixture
@@ -36,38 +30,70 @@ def ingest():
     app.dependency_overrides.clear()
 
 
-def post(client, body=BODY, key=KEY):
+def post(client, body, key=KEY):
     return client.post("/manuals/ingest", json=body, headers={"X-Api-Key": key} if key else {})
+
+
+def contents(store, product="8123456789"):
+    return sorted((r.page, r.content) for r in store.rows if r.product_external_id == product)
 
 
 # --- the endpoint ---------------------------------------------------------------------------------------------
 
-def test_ingest_saves_passages_with_page_and_source(ingest):
+def test_each_page_is_saved_with_page_and_source(ingest):
     client, store = ingest
-    response = post(client)
-    assert response.status_code == 200
-    assert response.json() == {"pages": 2, "chunks": 2, "replaced": 0}
+    assert post(client, PAGE_1).json() == {"page": 1, "chunks": 1, "replaced": 0}
+    assert post(client, PAGE_2).json() == {"page": 2, "chunks": 1, "replaced": 0}
     assert [(r.page, r.chunk_index) for r in store.rows] == [(1, 0), (2, 0)]
     row = store.rows[1]
-    assert row.source == BODY["originalContentKey"] and row.language == "en" and row.brand_domain == "clara"
+    assert row.source == SOURCE and row.language == "en" and row.brand_domain == "clara"
     assert "[Image: exploded view" in row.content
     assert len(row.embedding) == 8
 
 
-def test_reingest_replaces_only_that_product(ingest):
+def test_resending_a_page_replaces_only_that_page(ingest):
     client, store = ingest
-    post(client)
-    post(client, {**BODY, "productId": "other"})
-    response = post(client, {**BODY, "pages": [{"page": 1, "content": "New manual."}]})
-    assert response.json() == {"pages": 1, "chunks": 1, "replaced": 2}
-    mine = [r.content for r in store.rows if r.product_external_id == "8123456789"]
-    assert mine == ["New manual."]
-    assert len([r for r in store.rows if r.product_external_id == "other"]) == 2
+    post(client, PAGE_1)
+    post(client, PAGE_2)
+    assert post(client, {**PAGE_1, "content": "Updated page one."}).json()["replaced"] == 1
+    assert contents(store) == [(1, "Updated page one."), (2, PAGE_2["content"])]
 
 
-def test_failed_embedding_keeps_previous_manual(ingest):
+def test_other_products_are_untouched(ingest):
     client, store = ingest
-    post(client)
+    post(client, {**PAGE_1, "productId": "other"})
+    post(client, PAGE_1)
+    assert contents(store, "other") == [(1, PAGE_1["content"])]
+
+
+def test_pages_beyond_page_count_are_removed(ingest):
+    client, store = ingest
+    for page in (1, 2, 3):
+        post(client, {**BASE, "page": page, "content": f"Old page {page}."})
+    # The new version of the manual has only 2 pages.
+    response = post(client, {**BASE, "pageCount": 2, "page": 1, "content": "New page 1."})
+    assert response.json()["replaced"] == 2  # old page 1 and old page 3
+    assert contents(store) == [(1, "New page 1."), (2, "Old page 2.")]
+
+
+def test_a_new_document_removes_the_old_one(ingest):
+    client, store = ingest
+    post(client, PAGE_1)
+    post(client, PAGE_2)
+    post(client, {**BASE, "originalContentKey": "manuals/clara/v2.pdf", "pageCount": 1, "page": 1, "content": "V2."})
+    assert contents(store) == [(1, "V2.")]
+
+
+def test_blank_page_clears_that_page(ingest):
+    client, store = ingest
+    post(client, PAGE_1)
+    assert post(client, {**PAGE_1, "content": "   "}).json() == {"page": 1, "chunks": 0, "replaced": 1}
+    assert store.rows == []
+
+
+def test_failed_embedding_keeps_the_page(ingest):
+    client, store = ingest
+    post(client, PAGE_1)
 
     class Broken:
         dimensions = 8
@@ -77,34 +103,34 @@ def test_failed_embedding_keeps_previous_manual(ingest):
 
     app.dependency_overrides[embedder_dependency] = lambda: Broken()
     with pytest.raises(RuntimeError):
-        post(client, {**BODY, "pages": [{"page": 1, "content": "New manual."}]})
-    assert len(store.rows) == 2
+        post(client, {**PAGE_1, "content": "New text."})
+    assert contents(store) == [(1, PAGE_1["content"])]
 
 
 @pytest.mark.parametrize("key,status", [(None, 401), ("wrong", 401)])
 def test_ingest_needs_the_api_key(ingest, key, status):
     client, store = ingest
-    assert post(client, key=key).status_code == status
+    assert post(client, PAGE_1, key=key).status_code == status
     assert store.rows == []
 
 
 def test_ingest_refused_when_no_keys_configured(ingest):
     client, _ = ingest
     app.dependency_overrides[get_settings] = lambda: Settings(ingest_api_keys="")
-    assert post(client).status_code == 503
+    assert post(client, PAGE_1).status_code == 503
 
 
 @pytest.mark.parametrize("change", [
-    {"pages": []},
-    {"pages": [{"page": 1, "content": " "}]},
-    {"pages": [{"page": 1, "content": "a"}, {"page": 1, "content": "b"}]},
-    {"pages": [{"page": 0, "content": "a"}]},
+    {"page": 0},
+    {"page": 4},  # above pageCount
+    {"pageCount": 0},
     {"language": "fr"},
     {"originalContentKey": ""},
+    {"content": None},
 ])
 def test_invalid_body_is_rejected(ingest, change):
     client, store = ingest
-    assert post(client, {**BODY, **change}).status_code == 422
+    assert post(client, {**PAGE_1, **change}).status_code == 422
     assert store.rows == []
 
 
@@ -159,9 +185,9 @@ PG_URL = os.environ.get("TEST_DATABASE_URL")
 
 
 @pytest.mark.skipif(not PG_URL, reason="TEST_DATABASE_URL not set")
-def test_postgres_replace_is_one_transaction():
-    def row(content, dims=1536):
-        return StoredChunk("clara", "p1", "k.pdf", 1, 0, "en", content, [0.1] * dims)
+def test_postgres_replace_page_is_one_transaction():
+    def row(page, content, source="k.pdf", dims=1536):
+        return StoredChunk("clara", "p1", source, page, 0, "en", content, [0.1] * dims)
 
     async def run():
         import asyncpg
@@ -169,22 +195,32 @@ def test_postgres_replace_is_one_transaction():
         # Run the migration on a plain connection first: the store's pool needs the vector type to exist.
         conn = await asyncpg.connect(PG_URL)
         try:
-            await conn.execute("DROP TABLE IF EXISTS manual_chunks")
-            with open("migrations/001_manual_chunks.sql") as f:
+            await conn.execute("DROP TABLE IF EXISTS chunks")
+            with open("migrations/001_chunks.sql") as f:
                 await conn.execute(f.read())
         finally:
             await conn.close()
         store = PostgresChunkStore(PG_URL)
         pool = await store._get_pool()
+
+        async def saved():
+            async with pool.acquire() as conn:
+                return [(r["page"], r["content"])
+                        for r in await conn.fetch("SELECT page, content FROM chunks ORDER BY page, id")]
+
         try:
-            assert await store.replace_product("clara", "p1", [row("old 1"), row("old 2")]) == 0
+            for page in (1, 2, 3):
+                assert await store.replace_page("clara", "p1", "k.pdf", page, 3, [row(page, f"old {page}")]) == 0
             # A bad row (wrong vector size) fails the insert: the delete must be rolled back too.
             with pytest.raises(Exception):
-                await store.replace_product("clara", "p1", [row("new"), row("bad", dims=3)])
-            async with pool.acquire() as conn:
-                kept = [r["content"] for r in await conn.fetch("SELECT content FROM manual_chunks ORDER BY id")]
-            assert kept == ["old 1", "old 2"]
-            assert await store.replace_product("clara", "p1", [row("new")]) == 2
+                await store.replace_page("clara", "p1", "k.pdf", 1, 3, [row(1, "new"), row(1, "bad", dims=3)])
+            assert await saved() == [(1, "old 1"), (2, "old 2"), (3, "old 3")]
+            # Page 1 again, with the document now 2 pages long: old page 1 and page 3 go.
+            assert await store.replace_page("clara", "p1", "k.pdf", 1, 2, [row(1, "new 1")]) == 2
+            assert await saved() == [(1, "new 1"), (2, "old 2")]
+            # A new document: everything from the old source goes. A blank page inserts nothing.
+            assert await store.replace_page("clara", "p1", "v2.pdf", 1, 1, []) == 2
+            assert await saved() == []
         finally:
             await store.close()
 
