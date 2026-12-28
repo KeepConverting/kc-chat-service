@@ -122,7 +122,11 @@ it connects. With `DATABASE_URL` empty, documents are kept in memory (local runs
 ### Logs
 
 Every log line is one JSON object with `event` (a stable id per kind of line, listed in `app/logs.py`), `level`,
-`message`, and dimensions such as `brandDomain`, `productId`, `page` and `documentId` as their own fields. In CloudWatch
+`message`, `requestId`, and dimensions such as `brandDomain`, `productId`, `page` and `documentId` as their own
+fields. `requestId` is the same on every line of one HTTP request and comes back as the `X-Request-Id` response
+header; a caller such as n8n can send its own `X-Request-Id` to tie its logs to ours. Requests rejected for bad fields
+(`request.invalid`) and wrong keys (`auth.rejected`) are logged as warnings with the brand and product when the caller
+sent them, and the field names at fault, never the values. In CloudWatch
 Logs Insights, for example: `filter event = "ingest.embedding.failed" and brandDomain = "clara"`. Alerts should key on
 `event`, so event ids are never renamed. `LOG_LEVEL=DEBUG` shows the debug lines, which are hidden by default.
 

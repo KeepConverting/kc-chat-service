@@ -10,7 +10,7 @@ All three need the X-Api-Key header (INGEST_API_KEYS).
 import hmac
 import logging
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 
 from app.documents.chunking import split_page
 from app.documents.embeddings import Embedder, create_embedder
@@ -34,8 +34,22 @@ def document_store_dependency() -> DocumentStore:
     return _store
 
 
-def require_ingest_key(
-    x_api_key: str | None = Header(default=None), settings: Settings = Depends(get_settings)
+async def _brand_and_product(request: Request) -> dict:
+    """brandDomain and productId from the query or the JSON body, for log lines written before validation."""
+    found = {"brandDomain": request.query_params.get("brandDomain"), "productId": request.query_params.get("productId")}
+    if request.method in ("PUT", "POST") and not all(found.values()):
+        try:
+            body = await request.json()  # Starlette keeps the body, so the endpoint can still read it
+        except Exception:
+            body = None
+        if isinstance(body, dict):
+            found = {k: v if isinstance(v, str) else None for k, v in
+                     (("brandDomain", body.get("brandDomain")), ("productId", body.get("productId")))}
+    return found
+
+
+async def require_ingest_key(
+    request: Request, x_api_key: str | None = Header(default=None), settings: Settings = Depends(get_settings)
 ) -> None:
     keys = settings.ingest_api_key_list
     if not keys:
@@ -43,7 +57,8 @@ def require_ingest_key(
         raise HTTPException(status_code=503, detail="Document API is not configured (INGEST_API_KEYS is empty)")
     if not x_api_key or not any(hmac.compare_digest(x_api_key, k) for k in keys):
         log_event(logger, logging.WARNING, Event.AUTH_REJECTED, "Document API call with a missing or wrong key",
-                  hasKey=bool(x_api_key))
+                  hasKey=bool(x_api_key), method=request.method, path=request.url.path,
+                  **await _brand_and_product(request))
         raise HTTPException(status_code=401, detail="Missing or invalid X-Api-Key")
 
 
@@ -94,6 +109,8 @@ async def get_documents(
     store: DocumentStore = Depends(document_store_dependency),
 ) -> DocumentsResponse:
     docs = await store.list_documents(brandDomain, productId, originalContentKey)
+    log_event(logger, logging.INFO, Event.DOCUMENTS_LISTED, "Stored documents looked up", brandDomain=brandDomain,
+              productId=productId, originalContentKey=originalContentKey, documents=len(docs))
     return DocumentsResponse(
         brandDomain=brandDomain, productId=productId,
         documents=[DocumentInfo(documentId=d.document_id, originalContentKey=d.original_content_key, kind=d.kind,

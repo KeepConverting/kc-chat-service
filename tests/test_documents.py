@@ -315,3 +315,78 @@ def test_postgres_store():
             await store.close()
 
     asyncio.run(run())
+
+
+# --- logging gaps closed on 28 Dec ------------------------------------------------------------------------------
+
+def _lines(caplog, event):
+    return [json.loads(JsonFormatter().format(r)) for r in caplog.records if getattr(r, "event", None) == event]
+
+
+def test_invalid_request_is_logged_with_brand_and_product_but_not_the_values(api, caplog):
+    client, _ = api
+    with caplog.at_level(logging.INFO):
+        response = put(client, {**PAGE_1, "page": 0, "content": "SECRET TEXT"})
+    assert response.status_code == 422
+    (line,) = _lines(caplog, "request.invalid")
+    assert line["level"] == "WARNING" and line["path"] == "/documents/pages" and line["method"] == "PUT"
+    assert line["brandDomain"] == "clara" and line["productId"] == "8123456789"
+    assert line["problems"][0]["field"] == "body.page"
+    assert "SECRET TEXT" not in json.dumps(line)
+
+
+def test_invalid_chat_request_is_logged_too(api, caplog):
+    client, _ = api
+    with caplog.at_level(logging.INFO):
+        response = client.post("/chat", json={"brandDomain": "clara", "productId": "1", "sessionId": "s",
+                                              "language": "fr", "message": "hello"})
+    assert response.status_code == 422
+    (line,) = _lines(caplog, "request.invalid")
+    assert line["path"] == "/chat" and line["brandDomain"] == "clara" and line["productId"] == "1"
+
+
+def test_get_documents_is_logged(api, caplog):
+    client, _ = api
+    put(client, PAGE_1)
+    with caplog.at_level(logging.INFO):
+        get(client)
+    (line,) = _lines(caplog, "documents.listed")
+    assert line["brandDomain"] == "clara" and line["productId"] == "8123456789" and line["documents"] == 1
+
+
+@pytest.mark.parametrize("call", ["put", "get", "delete"])
+def test_rejected_key_warning_has_brand_and_product(api, caplog, call):
+    client, _ = api
+    bad = {"X-Api-Key": "wrong"}
+    with caplog.at_level(logging.INFO):
+        if call == "put":
+            assert put(client, PAGE_1, headers=bad).status_code == 401
+        elif call == "get":
+            assert client.get("/documents", params=WHERE, headers=bad).status_code == 401
+        else:
+            assert client.delete("/documents", params=WHERE, headers=bad).status_code == 401
+    (line,) = _lines(caplog, "auth.rejected")
+    assert line["level"] == "WARNING" and line["brandDomain"] == "clara" and line["productId"] == "8123456789"
+
+
+def test_request_id_is_on_every_line_of_a_request_and_in_the_response(api, caplog):
+    client, _ = api
+    with caplog.at_level(logging.DEBUG, logger="documents"):
+        response = put(client, PAGE_1, headers={**H, "X-Request-Id": "n8n-run-42"})
+    assert response.headers["x-request-id"] == "n8n-run-42"
+    ids = {json.loads(JsonFormatter().format(r))["requestId"] for r in caplog.records if getattr(r, "event", None)}
+    assert ids == {"n8n-run-42"}
+
+    response = put(client, PAGE_2)
+    assert len(response.headers["x-request-id"]) == 32  # a new one when the caller sends none
+
+
+def test_request_id_reaches_the_streamed_chat_turn_line(api, caplog):
+    client, _ = api
+    with caplog.at_level(logging.INFO, logger="chat"):
+        response = client.post("/chat", headers={"X-Request-Id": "chat-1"},
+                               json={"brandDomain": "clara", "productId": "1", "sessionId": "s",
+                                     "language": "en", "message": "hello"})
+    assert response.headers["x-request-id"] == "chat-1"
+    (line,) = _lines(caplog, "chat.turn.done")
+    assert line["requestId"] == "chat-1"
